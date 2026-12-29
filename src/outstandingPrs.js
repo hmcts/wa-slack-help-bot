@@ -34,13 +34,17 @@ const MAX_TITLE_LENGTH = 150
 const MAX_SECTION_LENGTH = 3000
 const DAY_MS = 24 * 60 * 60 * 1000
 
+// The team's own rule, some repositories let GitHub merge with fewer
+const REQUIRED_APPROVALS = 2
+
 // Shown in this order in the summary at the top of the message
-const REVIEW_STATUSES = {
-    REVIEW_REQUIRED: { emoji: ':eyes:', label: 'needs review' },
+const STATUSES = {
+    NEEDS_REVIEW: { emoji: ':eyes:', label: 'needs review' },
     CHANGES_REQUESTED: { emoji: ':no_entry:', label: 'changes requested' },
-    APPROVED: { emoji: ':white_check_mark:', label: 'approved' },
-    // GitHub returns no decision when the repository doesn't require reviews
-    NONE: { emoji: ':white_circle:', label: 'review optional' },
+    NEEDS_ONE_MORE_APPROVAL: { emoji: ':large_yellow_circle:', label: 'needs 1 more approval' },
+    HAS_CONFLICTS: { emoji: ':warning:', label: 'approved, but has merge conflicts' },
+    CAN_BE_MERGED: { emoji: ':white_check_mark:', label: 'can be merged' },
+    REVIEW_OPTIONAL: { emoji: ':white_circle:', label: 'review optional' },
 }
 
 // Lines up the details with the title, past the emoji
@@ -51,7 +55,13 @@ function buildQuery(repositories) {
         repo${index}: repository(owner: ${JSON.stringify(OWNER)}, name: ${JSON.stringify(name)}) {
             pullRequests(states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: ASC}) {
                 totalCount
-                nodes { number title url isDraft createdAt reviewDecision author { login __typename ... on User { name } } }
+                nodes {
+                    number title url isDraft createdAt reviewDecision mergeable
+                    author { login __typename ... on User { name } }
+                    reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, DISMISSED]) {
+                        nodes { state author { login __typename ... on User { name } } }
+                    }
+                }
             }
         }`)
     return `query {${fields.join('')}\n}`
@@ -120,8 +130,31 @@ function formatAge(createdAt, now) {
     return days < 1 ? 'opened today' : `${plural(days, 'day')} old`
 }
 
-function reviewStatus({ reviewDecision }) {
-    return REVIEW_STATUSES[reviewDecision] ?? REVIEW_STATUSES.NONE
+// Returns the people whose latest verdict is an approval. Reviews are in the order they were given.
+function approvers({ reviews }) {
+    const latest = new Map()
+    reviews.nodes
+        .filter(({ author }) => author && author.__typename !== 'Bot')
+        .forEach(review => latest.set(review.author.login, review))
+    return [...latest.values()].filter(({ state }) => state === 'APPROVED').map(({ author }) => author)
+}
+
+function statusOf(pullRequest) {
+    const { reviewDecision, mergeable } = pullRequest
+    const approvals = approvers(pullRequest).length
+
+    if (reviewDecision === 'CHANGES_REQUESTED') {
+        return STATUSES.CHANGES_REQUESTED
+    }
+    // GitHub can still require a review after enough approvals, e.g. from a code owner
+    if (approvals >= REQUIRED_APPROVALS && reviewDecision !== 'REVIEW_REQUIRED') {
+        return mergeable === 'CONFLICTING' ? STATUSES.HAS_CONFLICTS : STATUSES.CAN_BE_MERGED
+    }
+    if (approvals === REQUIRED_APPROVALS - 1) {
+        return STATUSES.NEEDS_ONE_MORE_APPROVAL
+    }
+    // GitHub returns no decision when the repository doesn't require reviews
+    return reviewDecision ? STATUSES.NEEDS_REVIEW : STATUSES.REVIEW_OPTIONAL
 }
 
 function formatAuthor(author) {
@@ -131,7 +164,7 @@ function formatAuthor(author) {
 
 function formatPullRequest(pullRequest, now) {
     const title = escapeSlackText(truncate(pullRequest.title, MAX_TITLE_LENGTH))
-    const { emoji, label } = reviewStatus(pullRequest)
+    const { emoji, label } = statusOf(pullRequest)
     const details = [
         `#${pullRequest.number}`,
         `Raised by *${formatAuthor(pullRequest.author)}*`,
@@ -139,14 +172,20 @@ function formatPullRequest(pullRequest, now) {
         label,
     ]
 
-    return `${emoji} <${pullRequest.url}|${title}>\n${DETAILS_INDENT}${details.join(' · ')}`
+    const lines = [`${emoji} <${pullRequest.url}|${title}>`, `${DETAILS_INDENT}${details.join(' · ')}`]
+
+    const approvedBy = approvers(pullRequest).map(author => `*${formatAuthor(author)}*`)
+    if (approvedBy.length > 0) {
+        lines.push(`${DETAILS_INDENT}Approved by ${approvedBy.join(', ')}`)
+    }
+    return lines.join('\n')
 }
 
 function formatStatusSummary(pullRequests) {
-    return Object.values(REVIEW_STATUSES)
-        .map(status => ({ ...status, count: pullRequests.filter(pullRequest => reviewStatus(pullRequest) === status).length }))
+    return Object.values(STATUSES)
+        .map(status => ({ ...status, count: pullRequests.filter(pullRequest => statusOf(pullRequest) === status).length }))
         .filter(({ count }) => count > 0)
-        .map(({ emoji, label, count }) => `${emoji} ${count} ${label}`)
+        .map(({ emoji, label, count }) => `${emoji} ${label}: *${count}*`)
         .join('   ')
 }
 

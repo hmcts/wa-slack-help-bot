@@ -9,12 +9,17 @@ const pullRequest = (overrides = {}) => ({
     isDraft: false,
     createdAt: '2026-12-26T09:00:00Z',
     reviewDecision: 'REVIEW_REQUIRED',
+    mergeable: 'MERGEABLE',
+    reviews: { nodes: [] },
     author: { login: 'a-developer', __typename: 'User', name: 'Ada Developer' },
     repository: 'wa-workflow-api',
     ...overrides,
 })
 
 const bot = { login: 'renovate', __typename: 'Bot' }
+
+const person = name => ({ login: name.toLowerCase(), __typename: 'User', name })
+const reviewedBy = (...reviews) => ({ nodes: reviews.map(([state, author]) => ({ state, author })) })
 
 const build = (pullRequests, unreadable) => buildMessage({ pullRequests, unreadable }, NOW)
 const textOf = message => message.blocks.filter(({ text }) => text).map(({ text }) => text.text).join('\n')
@@ -30,7 +35,7 @@ describe('buildMessage', () => {
     it('describes a pull request', () => {
         expect(textOf(build([pullRequest()]))).toBe(
             '1 outstanding PR\n' +
-            ':eyes: 1 needs review\n' +
+            ':eyes: needs review: *1*\n' +
             '*<https://github.com/hmcts/wa-workflow-api/pulls|wa-workflow-api>*  (1 PR)\n' +
             ':eyes: <https://github.com/hmcts/wa-workflow-api/pull/1|RWA-1 Fix a thing>\n' +
             '         #1 · Raised by *Ada Developer* · 3 days old · needs review'
@@ -62,14 +67,42 @@ describe('buildMessage', () => {
 
     it('summarises how many pull requests have each review status', () => {
         const text = textOf(build([
-            pullRequest({ reviewDecision: 'APPROVED' }),
+            pullRequest({ reviewDecision: 'APPROVED', reviews: reviewedBy(['APPROVED', person('Bo')], ['APPROVED', person('Cy')]) }),
             pullRequest(),
+            pullRequest({ reviewDecision: 'APPROVED', reviews: reviewedBy(['APPROVED', person('Bo')]) }),
             pullRequest({ reviewDecision: null }),
             pullRequest({ reviewDecision: 'CHANGES_REQUESTED' }),
             pullRequest(),
         ]))
         expect(text).toContain(
-            ':eyes: 2 needs review   :no_entry: 1 changes requested   :white_check_mark: 1 approved   :white_circle: 1 review optional')
+            ':eyes: needs review: *2*   :no_entry: changes requested: *1*   :large_yellow_circle: needs 1 more approval: *1*   ' +
+            ':white_check_mark: can be merged: *1*   :white_circle: review optional: *1*')
+    })
+
+    const bo = ['APPROVED', person('Bo')]
+    const cy = ['APPROVED', person('Cy')]
+
+    it.each([
+        ['no approvals', 'REVIEW_REQUIRED', [], 'needs review'],
+        ['one approval', 'APPROVED', [bo], 'needs 1 more approval\n         Approved by *Bo*'],
+        ['one approval GitHub does not accept', 'REVIEW_REQUIRED', [bo], 'needs 1 more approval\n         Approved by *Bo*'],
+        ['two approvals', 'APPROVED', [bo, cy], 'can be merged\n         Approved by *Bo*, *Cy*'],
+        ['two approvals where reviews are optional', null, [bo, cy], 'can be merged\n         Approved by *Bo*, *Cy*'],
+        ['two approvals but still missing a required one', 'REVIEW_REQUIRED', [bo, cy], 'needs review\n         Approved by *Bo*, *Cy*'],
+        ['two approvals from the same person', 'APPROVED', [bo, bo], 'needs 1 more approval\n         Approved by *Bo*'],
+        ['an approval from a bot', 'APPROVED', [bo, ['APPROVED', bot]], 'needs 1 more approval\n         Approved by *Bo*'],
+        ['an approval that was dismissed', 'REVIEW_REQUIRED', [bo, ['DISMISSED', person('Cy')]], 'needs 1 more approval\n         Approved by *Bo*'],
+        ['changes requested after an approval', 'CHANGES_REQUESTED', [bo, cy, ['CHANGES_REQUESTED', person('Cy')]], 'changes requested\n         Approved by *Bo*'],
+        ['approval after changes were requested', 'APPROVED', [['CHANGES_REQUESTED', person('Cy')], bo, cy], 'can be merged\n         Approved by *Cy*, *Bo*'],
+    ])('shows the status and approvers with %s', (_, reviewDecision, reviews, expected) => {
+        expect(textOf(build([pullRequest({ reviewDecision, reviews: reviewedBy(...reviews) })])).endsWith(` · ${expected}`)).toBe(true)
+    })
+
+    it('does not say a pull request with conflicts can be merged', () => {
+        const text = textOf(build([pullRequest({ reviewDecision: 'APPROVED', mergeable: 'CONFLICTING', reviews: reviewedBy(bo, cy) })]))
+        expect(text).toContain(':warning: <')
+        expect(text).toContain('approved, but has merge conflicts\n         Approved by *Bo*, *Cy*')
+        expect(text).not.toContain('can be merged')
     })
 
     it.each([

@@ -112,7 +112,7 @@ You should get a very basic health page (no styles, etc.).
 
 [outstanding-prs.js](outstanding-prs.js) posts the team's open pull requests to Slack. It runs separately from the help bot, using the [Outstanding PRs](.github/workflows/outstanding-prs.yml) workflow, at about 9am UK time on weekdays.
 
-PRs are grouped by repository, oldest first, with who raised them and their review status. Drafts are left out, and PRs raised by bots such as Renovate are counted separately at the end. The repositories it covers, and the ones always shown last, are listed in [src/outstandingPrs.js](src/outstandingPrs.js).
+PRs are grouped by repository, oldest first, with who raised and approved them and their review status. A PR needs approval from two people before it is shown as ready to merge. Drafts are left out, and PRs raised by bots such as Renovate are counted separately at the end. The repositories it covers, and the ones always shown last, are listed in [src/outstandingPrs.js](src/outstandingPrs.js).
 
 ### Slack setup
 
