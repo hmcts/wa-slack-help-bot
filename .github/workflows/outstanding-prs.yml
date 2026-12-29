@@ -1,0 +1,34 @@
+name: Outstanding PRs
+
+on:
+  schedule:
+    # Off the hour because GitHub delays or drops scheduled runs at busy times
+    - cron: '7 9 * * 1-5'
+      timezone: 'Europe/London'
+  workflow_dispatch:
+    inputs:
+      post:
+        description: Post to Slack (otherwise only print the message in the log)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  outstanding-prs:
+    if: github.repository == 'hmcts/wa-slack-help-bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: List outstanding PRs
+        run: node outstanding-prs.js ${{ (github.event_name == 'schedule' || inputs.post) && '--post' || '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SLACK_OUTSTANDING_PR_WEBHOOK_URL: ${{ secrets.SLACK_OUTSTANDING_PR_WEBHOOK_URL }}
