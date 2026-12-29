@@ -107,3 +107,31 @@ This will start the frontend container exposing the application's port
 
 In order to test if the application is up, you can visit https://localhost:3000/health in your browser.
 You should get a very basic health page (no styles, etc.).
+
+## Outstanding PRs digest
+
+[outstanding-prs.js](outstanding-prs.js) posts the team's open pull requests to Slack. It runs separately from the help bot, using the [Outstanding PRs](.github/workflows/outstanding-prs.yml) workflow, at about 9am UK time on weekdays.
+
+PRs are grouped by repository, oldest first, with who raised them and their review status. Drafts are left out, and PRs raised by bots such as Renovate are counted separately at the end. The repositories it covers, and the ones always shown last, are listed in [src/outstandingPrs.js](src/outstandingPrs.js).
+
+### Slack setup
+
+1. In your Slack app, head to **Incoming Webhooks** and enable it.
+2. Select **Add New Webhook to Workspace** and choose the channel. A webhook can only post to the channel it was created for, so create a second one if you want to test in a different channel.
+3. Add the webhook URL for the real channel as a repository secret called `SLACK_OUTSTANDING_PR_WEBHOOK_URL`. Treat the URL as a password.
+
+### Running locally
+
+You need the [GitHub CLI](https://cli.github.com/) to be logged in. There is no need to run `npm install`.
+
+Print the message without posting it:
+
+```bash
+GITHUB_TOKEN=$(gh auth token) node outstanding-prs.js
+```
+
+To post it, set `SLACK_OUTSTANDING_PR_WEBHOOK_URL` in your ".env" file, source it as described in [Running locally](#running-locally), and add `--post`:
+
+```bash
+GITHUB_TOKEN=$(gh auth token) node outstanding-prs.js --post
+```
