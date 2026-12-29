@@ -1,4 +1,4 @@
-const { addBuildResults, buildMessage, fetchOpenPullRequests, postToSlack } = require('./outstandingPrs')
+const { addBuildResults, blockText, buildMessages, fetchOpenPullRequests, postToSlack } = require('./outstandingPrs')
 
 const NOW = Date.parse('2026-12-29T09:00:00Z')
 
@@ -23,8 +23,8 @@ const bot = { login: 'renovate', __typename: 'Bot' }
 const person = name => ({ login: name.toLowerCase(), __typename: 'User', name })
 const reviewedBy = (...reviews) => ({ nodes: reviews.map(([state, author]) => ({ state, author })) })
 
-const build = (pullRequests, unreadable) => buildMessage({ pullRequests, unreadable }, NOW)
-const textOf = message => message.blocks.filter(({ text }) => text).map(({ text }) => text.text).join('\n')
+const build = (pullRequests, unreadable) => buildMessages({ pullRequests, unreadable }, NOW)
+const textOf = messages => messages.flatMap(({ blocks }) => blocks).map(blockText).filter(Boolean).join('\n')
 
 const respondWith = (body, { ok = true, status = 200 } = {}) => jest.fn().mockResolvedValue({
     ok,
@@ -33,14 +33,14 @@ const respondWith = (body, { ok = true, status = 200 } = {}) => jest.fn().mockRe
     text: async () => JSON.stringify(body),
 })
 
-describe('buildMessage', () => {
+describe('buildMessages', () => {
     it('describes a pull request', () => {
         expect(textOf(build([pullRequest()]))).toBe(
             '1 outstanding PR\n' +
             ':eyes: needs review: *1*\n' +
             'wa-workflow-api (1 PR)\n' +
-            '*<https://github.com/hmcts/wa-workflow-api/pull/1|#1 RWA-1 Fix a thing>*   :large_green_circle: Build green\n' +
-            ':eyes: Needs review · Raised by Ada Developer · 3 days old'
+            ':eyes: <https://github.com/hmcts/wa-workflow-api/pull/1|#1 RWA-1 Fix a thing> - Needs review\n' +
+            ':large_green_circle: Build green · Raised by Ada Developer · 3 days old'
         )
     })
 
@@ -85,25 +85,26 @@ describe('buildMessage', () => {
     const cy = ['APPROVED', person('Cy')]
 
     it.each([
-        ['no approvals', 'REVIEW_REQUIRED', [], 'Needs review'],
-        ['one approval', 'APPROVED', [bo], 'Needs 1 more approval · Approved by Bo'],
-        ['one approval GitHub does not accept', 'REVIEW_REQUIRED', [bo], 'Needs 1 more approval · Approved by Bo'],
-        ['two approvals', 'APPROVED', [bo, cy], 'Can be merged · Approved by Bo, Cy'],
-        ['two approvals where reviews are optional', null, [bo, cy], 'Can be merged · Approved by Bo, Cy'],
-        ['two approvals but still missing a required one', 'REVIEW_REQUIRED', [bo, cy], 'Needs review · Approved by Bo, Cy'],
-        ['two approvals from the same person', 'APPROVED', [bo, bo], 'Needs 1 more approval · Approved by Bo'],
-        ['an approval from a bot', 'APPROVED', [bo, ['APPROVED', bot]], 'Needs 1 more approval · Approved by Bo'],
-        ['an approval that was dismissed', 'REVIEW_REQUIRED', [bo, ['DISMISSED', person('Cy')]], 'Needs 1 more approval · Approved by Bo'],
-        ['changes requested after an approval', 'CHANGES_REQUESTED', [bo, cy, ['CHANGES_REQUESTED', person('Cy')]], 'Changes requested · Approved by Bo'],
-        ['approval after changes were requested', 'APPROVED', [['CHANGES_REQUESTED', person('Cy')], bo, cy], 'Can be merged · Approved by Cy, Bo'],
-    ])('shows the status and approvers with %s', (_, reviewDecision, reviews, expected) => {
-        expect(textOf(build([pullRequest({ reviewDecision, reviews: reviewedBy(...reviews) })])))
-            .toContain(` ${expected} · Raised by `)
+        ['no approvals', 'REVIEW_REQUIRED', [], 'Needs review', ''],
+        ['one approval', 'APPROVED', [bo], 'Needs 1 more approval', 'Approved by Bo · '],
+        ['one approval GitHub does not accept', 'REVIEW_REQUIRED', [bo], 'Needs 1 more approval', 'Approved by Bo · '],
+        ['two approvals', 'APPROVED', [bo, cy], 'Can be merged', 'Approved by Bo, Cy · '],
+        ['two approvals where reviews are optional', null, [bo, cy], 'Can be merged', 'Approved by Bo, Cy · '],
+        ['two approvals but still missing a required one', 'REVIEW_REQUIRED', [bo, cy], 'Needs review', 'Approved by Bo, Cy · '],
+        ['two approvals from the same person', 'APPROVED', [bo, bo], 'Needs 1 more approval', 'Approved by Bo · '],
+        ['an approval from a bot', 'APPROVED', [bo, ['APPROVED', bot]], 'Needs 1 more approval', 'Approved by Bo · '],
+        ['an approval that was dismissed', 'REVIEW_REQUIRED', [bo, ['DISMISSED', person('Cy')]], 'Needs 1 more approval', 'Approved by Bo · '],
+        ['changes requested after an approval', 'CHANGES_REQUESTED', [bo, cy, ['CHANGES_REQUESTED', person('Cy')]], 'Changes requested', 'Approved by Bo · '],
+        ['approval after changes were requested', 'APPROVED', [['CHANGES_REQUESTED', person('Cy')], bo, cy], 'Can be merged', 'Approved by Cy, Bo · '],
+    ])('shows the status and approvers with %s', (_, reviewDecision, reviews, status, approvedBy) => {
+        const text = textOf(build([pullRequest({ reviewDecision, reviews: reviewedBy(...reviews) })]))
+        expect(text).toMatch(new RegExp(`\\n:\\w+: <.*> - ${status}\\n`))
+        expect(text).toContain(`Build green · ${approvedBy}Raised by `)
     })
 
     it('shows merge conflicts instead of how far behind the branch is', () => {
         expect(textOf(build([pullRequest({ mergeable: 'CONFLICTING', behindBy: 3 })])))
-            .toContain('>*   :large_green_circle: Build green   :warning: Merge conflicts\n')
+            .toContain('\n:large_green_circle: Build green · :warning: Merge conflicts · Raised by ')
     })
 
     it.each([
@@ -114,16 +115,16 @@ describe('buildMessage', () => {
         ['NONE', ':heavy_minus_sign: No build'],
         [undefined, ':grey_question: Build unknown'],
     ])('shows a %s build', (result, expected) => {
-        expect(textOf(build([pullRequest({ build: result })]))).toContain(`>*   ${expected}\n`)
+        expect(textOf(build([pullRequest({ build: result })]))).toContain(`\n${expected} · Raised by `)
     })
 
     it.each([
         [0, ''],
-        [1, '   :arrows_counterclockwise: Update branch (1 behind)'],
-        [12, '   :arrows_counterclockwise: Update branch (12 behind)'],
-        [undefined, '   :grey_question: Branch status unknown'],
+        [1, ' · :arrows_counterclockwise: Update branch (1 behind)'],
+        [12, ' · :arrows_counterclockwise: Update branch (12 behind)'],
+        [undefined, ' · :grey_question: Branch status unknown'],
     ])('shows whether a branch that is %s commits behind needs updating', (behindBy, expected) => {
-        expect(textOf(build([pullRequest({ behindBy })]))).toContain(`Build green${expected}\n`)
+        expect(textOf(build([pullRequest({ behindBy })]))).toContain(`Build green${expected} · Raised by `)
     })
 
     it.each([
@@ -137,7 +138,7 @@ describe('buildMessage', () => {
         ['it has conflicts', { mergeable: 'CONFLICTING' }, 'Approved'],
     ])('only says a fully approved pull request can be merged when it is ready: %s', (_, overrides, expected) => {
         const text = textOf(build([pullRequest({ reviewDecision: 'APPROVED', reviews: reviewedBy(bo, cy), ...overrides })]))
-        expect(text).toContain(`: ${expected} · Approved by Bo, Cy · `)
+        expect(text).toMatch(new RegExp(`\\n:\\w+: <.*> - ${expected}\\n.* · Approved by Bo, Cy · `))
     })
 
     it.each([
@@ -157,11 +158,11 @@ describe('buildMessage', () => {
     })
 
     it('leaves out drafts', () => {
-        const message = build([
+        const messages = build([
             pullRequest({ title: 'draft', isDraft: true }),
             pullRequest({ title: 'bot draft', isDraft: true, author: bot }),
         ])
-        expect(textOf(message)).toBe('No outstanding PRs')
+        expect(textOf(messages)).toBe('No outstanding PRs')
     })
 
     it('shows some repositories last however many pull requests they have', () => {
@@ -189,23 +190,49 @@ describe('buildMessage', () => {
         expect(text).not.toContain('bump')
     })
 
-    it('escapes titles so they cannot mention people or break links', () => {
-        const text = textOf(build([pullRequest({ title: '<!channel> a > b & c' })]))
-        expect(text).toContain('|#1 &lt;!channel&gt; a &gt; b &amp; c>')
+    it('puts each pull request in its own box, with a title that cannot mention people or break links', () => {
+        const [{ blocks }] = build([pullRequest({ title: '<!channel> a > b & c' }), pullRequest({ number: 2 })])
+        const boxes = blocks.filter(({ type }) => type === 'container')
+
+        expect(boxes).toHaveLength(2)
+        // Slack doesn't look for mentions or links in rich text elements
+        expect(boxes[0].rich_text_title.elements[0].elements).toEqual([
+            { type: 'emoji', name: 'eyes' },
+            { type: 'text', text: ' ' },
+            {
+                type: 'link',
+                url: 'https://github.com/hmcts/wa-workflow-api/pull/1',
+                text: '#1 <!channel> a > b & c',
+                style: { bold: true },
+            },
+            { type: 'text', text: ' - Needs review' },
+        ])
     })
 
-    it.each([
-        ['in one repository with titles that grow when escaped', 1, '&'],
-        ['across 15 repositories with long titles', 15, 'x'],
-    ])('keeps 100 pull requests within the Slack limits %s', (_, repositoryCount, character) => {
-        const pullRequests = Array.from({ length: 100 }, (_, index) =>
-            pullRequest({ number: index + 1, title: character.repeat(200), repository: `wa-repo-${index % repositoryCount}` }))
-        const message = build(pullRequests)
-        const sections = message.blocks.filter(({ type }) => type === 'section')
+    const manyPullRequests = (count, repositoryCount) => Array.from({ length: count }, (_, index) =>
+        pullRequest({ number: index + 1, repository: `wa-repo-${index % repositoryCount}` }))
+    const blockCount = ({ blocks }) => blocks.reduce((count, block) => count + 1 + (block.child_blocks ?? []).length, 0)
 
-        sections.forEach(({ text }) => expect(text.text.length).toBeLessThanOrEqual(3000))
-        expect(textOf(message).match(/Raised by/g)).toHaveLength(100)
-        expect(message.blocks.length).toBeLessThanOrEqual(50)
+    it.each([1, 3, 15, 100])('splits 100 pull requests across %s repositories into messages Slack accepts', repositoryCount => {
+        const messages = build(manyPullRequests(100, repositoryCount))
+
+        messages.forEach(message => {
+            expect(blockCount(message)).toBeLessThanOrEqual(50)
+            expect(message.blocks[0].type).toBe('header')
+            expect(message.blocks.at(-1).type).toBe('container')
+        })
+        const numbers = [...textOf(messages).matchAll(/\|#(\d+) /g)].map(([, number]) => Number(number))
+        expect(numbers.sort((a, b) => a - b)).toEqual(Array.from({ length: 100 }, (_, index) => index + 1))
+    })
+
+    it('says when a message or repository carries on from the one before', () => {
+        const messages = build(manyPullRequests(24, 1))
+        expect(messages.map(({ text }) => text)).toEqual(['24 outstanding PRs', '24 outstanding PRs (continued)'])
+        expect(blockText(messages[1].blocks[0])).toBe('wa-repo-0 (24 PRs, continued)')
+    })
+
+    it('sends one message when everything fits', () => {
+        expect(build(manyPullRequests(23, 1))).toHaveLength(1)
     })
 
     it('says which repositories could not be read', () => {

@@ -32,8 +32,11 @@ const REQUEST_TIMEOUT_MS = 30000
 // Build results are slow for GitHub to look up, asking for too many at once makes it time out
 const BUILD_BATCH_SIZE = 10
 const MAX_TITLE_LENGTH = 150
-// Slack rejects section blocks with more than 3000 characters of text
-const MAX_SECTION_LENGTH = 3000
+// Slack rejects messages with more than 50 blocks. It doesn't say whether the blocks inside a
+// container count, so assume they do, as it says they do for layout blocks.
+const MAX_BLOCKS = 50
+// The most that fit in a message with its heading, summary and repository name, at 2 blocks each
+const MAX_PULL_REQUESTS_PER_GROUP = Math.floor((MAX_BLOCKS - 3) / 2)
 const DAY_MS = 24 * 60 * 60 * 1000
 
 // The team's own rule, some repositories let GitHub merge with fewer
@@ -41,13 +44,13 @@ const REQUIRED_APPROVALS = 2
 
 // Shown in this order in the summary at the top of the message
 const STATUSES = {
-    NEEDS_REVIEW: { emoji: ':eyes:', label: 'Needs review' },
-    CHANGES_REQUESTED: { emoji: ':no_entry:', label: 'Changes requested' },
-    NEEDS_ONE_MORE_APPROVAL: { emoji: ':large_yellow_circle:', label: 'Needs 1 more approval' },
+    NEEDS_REVIEW: { emoji: 'eyes', label: 'Needs review' },
+    CHANGES_REQUESTED: { emoji: 'no_entry', label: 'Changes requested' },
+    NEEDS_ONE_MORE_APPROVAL: { emoji: 'large_yellow_circle', label: 'Needs 1 more approval' },
     // Has enough approvals, but the build or branch isn't ready
-    APPROVED: { emoji: ':ballot_box_with_check:', label: 'Approved' },
-    CAN_BE_MERGED: { emoji: ':white_check_mark:', label: 'Can be merged' },
-    REVIEW_OPTIONAL: { emoji: ':white_circle:', label: 'Review optional' },
+    APPROVED: { emoji: 'ballot_box_with_check', label: 'Approved' },
+    CAN_BE_MERGED: { emoji: 'white_check_mark', label: 'Can be merged' },
+    REVIEW_OPTIONAL: { emoji: 'white_circle', label: 'Review optional' },
 }
 
 const BUILDS = {
@@ -243,29 +246,24 @@ function formatBranch({ mergeable, behindBy }) {
     return behindBy > 0 && `:arrows_counterclockwise: Update branch (${behindBy} behind)`
 }
 
-// One line with the link, build and branch, then one with the review status and people
-function formatPullRequest(pullRequest, now) {
-    const title = escapeSlackText(truncate(pullRequest.title, MAX_TITLE_LENGTH))
-    const readiness = [BUILDS[pullRequest.build] ?? ':grey_question: Build unknown', formatBranch(pullRequest)]
-
-    const { emoji, label } = statusOf(pullRequest)
+function formatDetails(pullRequest, now) {
     const approvedBy = approvers(pullRequest).map(formatAuthor).join(', ')
     const details = [
-        `${emoji} ${label}`,
+        BUILDS[pullRequest.build] ?? ':grey_question: Build unknown',
+        formatBranch(pullRequest),
         approvedBy && `Approved by ${approvedBy}`,
         `Raised by ${formatAuthor(pullRequest.author)}`,
         formatAge(pullRequest.createdAt, now),
     ]
 
-    return `*<${pullRequest.url}|#${pullRequest.number} ${title}>*   ${readiness.filter(Boolean).join('   ')}\n` +
-        details.filter(Boolean).join(' · ')
+    return details.filter(Boolean).join(' · ')
 }
 
 function formatStatusSummary(pullRequests) {
     return Object.values(STATUSES)
         .map(status => ({ ...status, count: pullRequests.filter(pullRequest => statusOf(pullRequest) === status).length }))
         .filter(({ count }) => count > 0)
-        .map(({ emoji, label, count }) => `${emoji} ${label.toLowerCase()}: *${count}*`)
+        .map(({ emoji, label, count }) => `:${emoji}: ${label.toLowerCase()}: *${count}*`)
         .join('   ')
 }
 
@@ -296,19 +294,72 @@ function section(text) {
     return { type: 'section', text: { type: 'mrkdwn', text } }
 }
 
-// Puts as many items as fit in each section, with a blank line between them
-function toSections(items) {
-    const separator = '\n\n'
-    const texts = []
-    items.forEach(item => {
-        const last = texts.length - 1
-        if (last >= 0 && texts[last].length + separator.length + item.length <= MAX_SECTION_LENGTH) {
-            texts[last] += separator + item
-        } else {
-            texts.push(item)
+// A box titled with the review status and link, containing the build, branch and people.
+// Text in a rich text title is shown as it is, so it doesn't need escaping.
+function pullRequestBox(pullRequest, now) {
+    const { url, number, title } = pullRequest
+    const { emoji, label } = statusOf(pullRequest)
+    const elements = [
+        { type: 'emoji', name: emoji },
+        { type: 'text', text: ' ' },
+        { type: 'link', url, text: `#${number} ${truncate(title, MAX_TITLE_LENGTH)}`, style: { bold: true } },
+        { type: 'text', text: ` - ${label}` },
+    ]
+    return {
+        type: 'container',
+        width: 'full',
+        rich_text_title: { type: 'rich_text', elements: [{ type: 'rich_text_section', elements }] },
+        child_blocks: [section(formatDetails(pullRequest, now))],
+    }
+}
+
+// Returns groups of blocks that each start with the repository's name. There is only more than
+// one group when the repository has too many pull requests for a single message.
+function repositoryGroups(repository, pullRequests, now) {
+    const groups = []
+    for (let start = 0; start < pullRequests.length; start += MAX_PULL_REQUESTS_PER_GROUP) {
+        groups.push([
+            header(`${repository} (${plural(pullRequests.length, 'PR')}${start > 0 ? ', continued' : ''})`),
+            ...pullRequests.slice(start, start + MAX_PULL_REQUESTS_PER_GROUP)
+                .map(pullRequest => pullRequestBox(pullRequest, now)),
+        ])
+    }
+    return groups
+}
+
+function countBlocks(blocks) {
+    return blocks.reduce((count, { child_blocks: children = [] }) => count + 1 + children.length, 0)
+}
+
+// Puts as many groups as fit in each message, without splitting a group
+function toMessages(groups, heading) {
+    const messages = [[]]
+    groups.forEach(group => {
+        if (countBlocks([...messages.at(-1), ...group]) > MAX_BLOCKS) {
+            messages.push([])
         }
+        messages.at(-1).push(...group)
     })
-    return texts.map(section)
+    return messages.map((blocks, index) => ({
+        text: index === 0 ? heading : `${heading} (continued)`,
+        blocks,
+        unfurl_links: false,
+        unfurl_media: false,
+    }))
+}
+
+// Returns the text of a block, used to print messages. Dividers have none.
+function blockText({ text, rich_text_title: title, child_blocks: children = [] }) {
+    if (!title) {
+        return text?.text
+    }
+    const formats = {
+        emoji: ({ name }) => `:${name}:`,
+        link: ({ url, text }) => `<${url}|${text}>`,
+        text: ({ text }) => text,
+    }
+    const titleText = title.elements[0].elements.map(element => formats[element.type](element)).join('')
+    return [titleText, ...children.map(blockText)].join('\n')
 }
 
 function formatBotSummary(pullRequests) {
@@ -322,10 +373,10 @@ function formatBotSummary(pullRequests) {
 }
 
 /**
- * Builds the Slack message: non-draft PRs raised by people, grouped by repository with the oldest
- * first, then a count of bot PRs.
+ * Builds the Slack messages: non-draft PRs raised by people, grouped by repository with the oldest
+ * first, then a count of bot PRs. There is more than one message when they don't all fit.
  */
-function buildMessage({ pullRequests, unreadable = [] }, now = Date.now()) {
+function buildMessages({ pullRequests, unreadable = [] }, now = Date.now()) {
     const fromBots = pullRequests.filter(({ isDraft, author }) => !isDraft && author?.__typename === 'Bot')
     const fromPeople = pullRequests
         .filter(isListed)
@@ -335,24 +386,20 @@ function buildMessage({ pullRequests, unreadable = [] }, now = Date.now()) {
         ? 'No outstanding PRs'
         : plural(fromPeople.length, 'outstanding PR')
 
-    const blocks = [header(heading)]
+    const groups = [[header(heading)]]
     if (fromPeople.length > 0) {
-        blocks.push(section(formatStatusSummary(fromPeople)))
+        groups[0].push(section(formatStatusSummary(fromPeople)))
     }
-    groupByRepository(fromPeople).forEach(([repository, group]) => {
-        blocks.push(
-            header(`${repository} (${plural(group.length, 'PR')})`),
-            ...toSections(group.map(pullRequest => formatPullRequest(pullRequest, now)))
-        )
-    })
+    groupByRepository(fromPeople).forEach(([repository, raised]) =>
+        groups.push(...repositoryGroups(repository, raised, now)))
     if (fromBots.length > 0) {
-        blocks.push({ type: 'divider' }, section(formatBotSummary(fromBots)))
+        groups.push([{ type: 'divider' }, section(formatBotSummary(fromBots))])
     }
     if (unreadable.length > 0) {
-        blocks.push(section(`:warning: Couldn't read: ${unreadable.join(', ')}`))
+        groups.push([section(`:warning: Couldn't read: ${unreadable.join(', ')}`)])
     }
 
-    return { text: heading, blocks, unfurl_links: false, unfurl_media: false }
+    return toMessages(groups, heading)
 }
 
 async function postToSlack({ webhookUrl, message, fetch = globalThis.fetch }) {
@@ -368,4 +415,4 @@ async function postToSlack({ webhookUrl, message, fetch = globalThis.fetch }) {
     }
 }
 
-module.exports = { REPOSITORIES, addBuildResults, buildMessage, fetchOpenPullRequests, postToSlack }
+module.exports = { REPOSITORIES, addBuildResults, blockText, buildMessages, fetchOpenPullRequests, postToSlack }
