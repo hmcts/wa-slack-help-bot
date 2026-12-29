@@ -46,7 +46,7 @@ Listens for new posts in the Task Management Slack channel and raises a corespon
 
 Running the application requires the following tools to be installed in your environment:
 
-  * [Node.js](https://nodejs.org/) v18.0.0 or later
+  * [Node.js](https://nodejs.org/) v24.0.0 or later
   * [npm](https://www.npmjs.com/)
   * [Docker](https://www.docker.com)
 

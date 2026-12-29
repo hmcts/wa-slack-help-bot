@@ -10,11 +10,11 @@
   "license": "MIT",
   "dependencies": {
     "@hmcts/properties-volume": "^1.0.0",
-    "@slack/bolt": "^3.6.0",
+    "@slack/bolt": "^3.22.0",
     "@types/config": "3.3.4",
     "@types/jira-client": "^7.0.0",
-    "applicationinsights": "^2.2.2",
-    "config": "^3.3.6",
+    "applicationinsights": "^2.9.8",
+    "config": "^3.3.12",
     "jira-client": "^8.1.0",
     "js-yaml": "^4.1.0",
     "lodash": "^4.17.21"
@@ -27,5 +27,19 @@
     "setupFilesAfterEnv": [
       "jest-extended"
     ]
+  },
+  "overrides": {
+    "applicationinsights": {
+      "@opentelemetry/core": "^2.8.0",
+      "@opentelemetry/sdk-trace-base": "^2.8.0"
+    },
+    "async-listener": {
+      "semver": "^5.7.3"
+    },
+    "postman-request": {
+      ".": "2.88.1-postman.53",
+      "qs": "^6.16.3",
+      "uuid": "^11.1.1"
+    }
   }
 }
