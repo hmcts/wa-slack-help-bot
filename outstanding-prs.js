@@ -1,6 +1,6 @@
 // Posts the team's outstanding pull requests to Slack. Prints the message without posting
 // unless --post is given. Has no npm dependencies, so it runs without `npm install`.
-const { buildMessage, fetchOpenPullRequests, postToSlack } = require('./src/outstandingPrs')
+const { addBuildResults, buildMessage, fetchOpenPullRequests, postToSlack } = require('./src/outstandingPrs')
 
 async function main() {
     const token = process.env.GITHUB_TOKEN
@@ -14,7 +14,8 @@ async function main() {
         throw new Error('SLACK_OUTSTANDING_PR_WEBHOOK_URL is not set')
     }
 
-    const message = buildMessage(await fetchOpenPullRequests({ token }))
+    const { pullRequests, unreadable } = await fetchOpenPullRequests({ token })
+    const message = buildMessage({ pullRequests: await addBuildResults({ token, pullRequests }), unreadable })
 
     if (shouldPost) {
         await postToSlack({ webhookUrl, message })
